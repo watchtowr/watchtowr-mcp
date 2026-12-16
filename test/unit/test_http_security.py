@@ -124,6 +124,25 @@ def test_http_binds_loopback_by_default(monkeypatch):
     assert captured["middleware"]
 
 
+def test_non_loopback_bind_warns_that_the_platform_ip_allow_list_covers_every_caller(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("MCP_HOST", "0.0.0.0")
+    monkeypatch.setattr(FastMCP, "run", lambda self, **kwargs: None)
+    with caplog.at_level("WARNING", logger=mcp_module.logger.name):
+        mcp_module.main()
+    assert caplog.messages == [
+        (
+            "Binding streamable-http to non-loopback host 0.0.0.0: anyone who can reach port 8080 "
+            "can call this server with their own API key. The watchTowr Platform sees every call "
+            "as coming from this host's address, so the Platform IP allowlist then covers "
+            "everyone who can reach the port. Put the server behind TLS and limit network access "
+            "to the callers you would add to the allowlist."
+        )
+    ]
+
+
 def test_quoted_allow_lists_are_unquoted(monkeypatch):
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", '"mcp.internal"')
     monkeypatch.setenv("MCP_ALLOWED_ORIGINS", "'https://app.internal'")

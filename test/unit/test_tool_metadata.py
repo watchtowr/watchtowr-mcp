@@ -17,13 +17,14 @@ def _server_tools():
     return asyncio.run(create_server().list_tools())
 
 
-def test_initialize_reports_package_version_and_website():
+def test_initialize_reports_server_name_package_version_and_website():
     async def _server_info():
         async with Client(create_server()) as mcp_client:
             return mcp_client.initialize_result.serverInfo
 
     info = asyncio.run(_server_info())
 
+    assert info.name == "watchTowr"
     assert info.version == __version__
     assert info.websiteUrl == "https://watchtowr.com"
 

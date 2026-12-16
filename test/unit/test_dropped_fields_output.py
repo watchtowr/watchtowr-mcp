@@ -95,7 +95,7 @@ def test_list_ports_for_ip_shows_last_seen_and_bus(tools, fake_platform):
 
     row = tools["list_ports_for_ip"](7).splitlines()[1]
 
-    assert " Last seen: 2024-05-06 [BU: Retail, Payments]" in row
+    assert " Last seen: 2024-05-06 [BU: Retail, Payments]" in FENCE.sub(r"\1", row)
 
 
 def test_list_asset_ports_shows_ip_id_last_seen_and_bus(tools, fake_platform):
@@ -103,7 +103,7 @@ def test_list_asset_ports_shows_ip_id_last_seen_and_bus(tools, fake_platform):
 
     row = tools["list_asset_ports"]().splitlines()[1]
 
-    assert " (IP_ID:7) Last seen: 2024-05-06 [BU: Retail, Payments]" in row
+    assert " (IP_ID:7) Last seen: 2024-05-06 [BU: Retail, Payments]" in FENCE.sub(r"\1", row)
 
 
 def test_absent_optional_fields_add_nothing(tools, fake_platform):

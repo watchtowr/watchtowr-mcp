@@ -285,7 +285,8 @@ def test_business_unit_posture_puts_incomplete_lines_after_the_description(tools
     fake_platform.route(r"/business-unit/show/", JsonReply({"data": {**BUSINESS_UNIT.body["data"], "description": "Example description"}}))
     fake_platform.route(r"/assets/domain/list", SERVER_ERROR)
 
-    lines = tools["get_business_unit_posture"](business_unit_id=1).splitlines()
+    answer = tools["get_business_unit_posture"](business_unit_id=1)
+    lines = re.sub(r"<(untrusted-data-[0-9a-f]+)>(.*?)</\1>", r"\2", answer).splitlines()
 
     assert lines[:3] == [
         "Business Unit: Example Business Unit (ID: 1)",

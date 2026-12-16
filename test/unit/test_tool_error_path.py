@@ -181,3 +181,10 @@ def test_bulk_write_counts_duplicate_ids_once(tool_name, tools, transport_calls)
 @pytest.mark.parametrize("tool_name", BULK_WRITE_TOOLS)
 def test_bulk_write_description_states_the_cap(tool_name, tools):
     assert f"at most {MAX_BULK_FINDING_IDS} unique IDs" in tools[tool_name].__doc__
+
+
+def test_engine_settings_update_sends_only_the_passed_setting_through_the_transport(tools, transport_calls):
+    with pytest.raises(OfflineTransport):
+        tools["manage_engine_settings"](asset_type="domain", asset_id=1, action="update", adversary_sight_enabled=False)
+    assert len(transport_calls) == 1
+    assert transport_calls[0][3] == {"adversarySightEnabled": False}

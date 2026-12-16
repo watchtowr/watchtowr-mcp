@@ -79,10 +79,15 @@ def _unauthorized_body(message: str) -> str:
 @pytest.mark.parametrize(
     ("platform_message", "where"),
     [
-        ("IP address is not whitelisted to access this API", "to the API Allow List on the Client API page"),
+        ("IP address is not whitelisted to access this API", "to the allowlist on the Client API page"),
+        ("Your IP address is not on the Client API allow list", "to the allowlist on the Client API page"),
         (
             "Your IP address is not whitelisted to access this watchTowr Platform instance",
-            "on the Dashboard IP Whitelisting page",
+            "on the Dashboard IP Allowlist page",
+        ),
+        (
+            "Your IP address is not whitelisted on the dashboard IP allowlist",
+            "on the Dashboard IP Allowlist page",
         ),
     ],
 )
@@ -102,6 +107,67 @@ def test_other_401_messages_keep_the_api_key_hint_and_are_not_shown(monkeypatch,
     monkeypatch.setenv("MCP_TRANSPORT", "stdio")
     summary = api_error_summary(_api_exception(401, _unauthorized_body(platform_message)))
     assert summary == "HTTP 401 Reason - check WATCHTOWR_API_KEY"
+
+
+def _calling_with(monkeypatch, credential: str) -> None:
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setattr(client_module, "get_http_headers", lambda **_: {"authorization": f"Bearer {credential}"})
+
+
+def _forbidden_body(message: str) -> str:
+    return json.dumps({"message": message, "error": "Forbidden", "statusCode": 403})
+
+
+@pytest.mark.parametrize(
+    ("status", "hint"),
+    [(401, client_module.OAUTH_UNAUTHORIZED_HINT), (403, client_module.OAUTH_FORBIDDEN_HINT)],
+)
+def test_an_oauth_caller_is_not_told_to_check_an_api_key(monkeypatch, status, hint):
+    _calling_with(monkeypatch, "wtmcp_it_payload.signature")
+    summary = api_error_summary(_api_exception(status))
+    assert summary == f"HTTP {status} Reason - {hint}"
+    assert "API key" not in summary
+
+
+@pytest.mark.parametrize(
+    ("platform_message", "hint"),
+    [
+        ("IP address is not whitelisted to access this API", client_module._CLIENT_API_IP_NOT_ALLOWED_HINT),
+        ("Your IP address is not on the Client API allow list", client_module._CLIENT_API_IP_NOT_ALLOWED_HINT),
+        (
+            "Your IP address is not whitelisted to access this watchTowr Platform instance",
+            client_module._DASHBOARD_IP_NOT_ALLOWED_HINT,
+        ),
+        (
+            "Your IP address is not whitelisted on the dashboard IP allowlist",
+            client_module._DASHBOARD_IP_NOT_ALLOWED_HINT,
+        ),
+    ],
+)
+def test_an_oauth_caller_refused_by_an_ip_allow_list_gets_the_ip_hint_on_a_403(monkeypatch, platform_message, hint):
+    _calling_with(monkeypatch, "wtmcp_it_payload.signature")
+    summary = api_error_summary(_api_exception(403, _forbidden_body(platform_message)))
+    assert summary == f"HTTP 403 Reason - {hint}"
+    assert platform_message not in summary
+
+
+def test_an_api_key_caller_keeps_the_api_key_hints(monkeypatch):
+    _calling_with(monkeypatch, "an-api-key")
+    assert api_error_summary(_api_exception(401)) == (
+        "HTTP 401 Reason - check the API key in the Authorization: Bearer header"
+    )
+    assert api_error_summary(_api_exception(403)) == "HTTP 403 Reason - the API key's role lacks permission for this"
+    ip_refusal = _forbidden_body("IP address is not whitelisted to access this API")
+    assert api_error_summary(_api_exception(403, ip_refusal)) == (
+        "HTTP 403 Reason - the API key's role lacks permission for this"
+    )
+
+
+def test_stdio_never_reads_a_request_header_for_a_hint(monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "stdio")
+    monkeypatch.setattr(client_module, "get_http_headers", lambda **_: pytest.fail("read a request header in stdio"))
+    assert api_error_summary(_api_exception(403)) == "HTTP 403 Reason - the API key's role lacks permission for this"
+    assert api_error_summary(_api_exception(401)) == "HTTP 401 Reason - check WATCHTOWR_API_KEY"
 
 
 @pytest.mark.parametrize(

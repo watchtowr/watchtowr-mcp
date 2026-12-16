@@ -7,7 +7,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that c
 - **116 tools** covering the full watchTowr Platform API — assets, findings, hunts, certificates, suspicious domains, and more
 - **Read and write** — query your attack surface and take action (update statuses, trigger retests, submit seed assets)
 - **Composite intelligence** — built-in tools for attack surface summaries, change detection, executive scorecards, and compliance reporting
-- **Secure** — authenticates via API key with tenant isolation; credentials never leave your environment
+- **Data handling** — the server sends your watchTowr API key only to the watchTowr Platform, but tool results go to your MCP client and the LLM it uses. Those results can include compromised-endpoint usernames and login URLs, host names and full finding evidence.
 
 ## Prerequisites
 
@@ -105,7 +105,9 @@ docker run -d --rm \
   watchtowr-mcp
 ```
 
-In HTTP mode there is no server-wide API key: every request must send the caller's own watchTowr API key as `Authorization: Bearer <api-key>`, and requests with a Host or Origin outside the allow-lists are rejected. The container binds `0.0.0.0` only so Docker can forward the port; `-p 127.0.0.1:8080:8080` keeps it reachable from this machine only. Exposing it further needs TLS in front and matching `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`.
+In HTTP mode there is no server-wide API key: every request must send the caller's own watchTowr API key as `Authorization: Bearer <api-key>`, and requests with a Host or Origin outside the allowlists are rejected. The container binds `0.0.0.0` only so Docker can forward the port; `-p 127.0.0.1:8080:8080` keeps it reachable from this machine only. Exposing it further needs TLS in front and matching `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`.
+
+The Host and Origin checks do not limit who can connect. The watchTowr Platform sees every call from this service as coming from the address of the machine that runs it. If that address is on the tenant's [Client API allowlist or Dashboard IP allowlist](#http-401-ip-address-not-on-an-allowlist), anyone who can reach the service can use an API key through it, even when the lists would refuse that caller's own address. Before you expose the service, limit network access to it with a firewall or a reverse proxy, so that only the callers you would add to those lists can reach it.
 
 ## MCP Client Configuration
 
@@ -176,6 +178,8 @@ Claude Code (`.mcp.json`):
 
 Cursor (`.cursor/mcp.json`) uses the same config, with `${env:WATCHTOWR_API_KEY}` in place of `${WATCHTOWR_API_KEY}`.
 
+For Claude Desktop, use the stdio setup in [Claude Desktop / Cursor (local)](#claude-desktop--cursor-local) or [Claude Desktop / Cursor (Docker)](#claude-desktop--cursor-docker) unless you need to connect to an HTTP service that is already running.
+
 Claude Desktop only launches local commands, so bridge to the HTTP server with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) (requires Node.js). Claude Desktop cannot read the key from your shell, so in this setup the key has to live in its config file. It goes through `env` because some platforms split an argument containing a space:
 
 ```json
@@ -183,7 +187,7 @@ Claude Desktop only launches local commands, so bridge to the HTTP server with [
   "mcpServers": {
     "watchtowr": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:8080/mcp", "--header", "Authorization:${WATCHTOWR_AUTH}"],
+      "args": ["-y", "mcp-remote@0.16.5", "http://localhost:8080/mcp", "--header", "Authorization:${WATCHTOWR_AUTH}"],
       "env": {
         "WATCHTOWR_AUTH": "Bearer your-api-key"
       }
@@ -192,6 +196,8 @@ Claude Desktop only launches local commands, so bridge to the HTTP server with [
 }
 ```
 
+The example pins `mcp-remote` to an exact version, so `npx` runs the same release on every launch and never picks up a new one by itself. Change the version only after you check the release you move to. The pin does not fix the versions of the packages that `mcp-remote` depends on.
+
 ## Configuration
 
 Set these in `.env`, starting from `.env.example`. Every setup above passes the file to the server with `--env-file`.
@@ -199,7 +205,7 @@ Set these in `.env`, starting from `.env.example`. Every setup above passes the 
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `WATCHTOWR_API_KEY` | stdio only | Your watchTowr Platform API key. Ignored in `streamable-http` mode, where each request sends its own key as `Authorization: Bearer <api-key>` |
-| `WATCHTOWR_PLATFORM_HOST` | Yes | Your watchTowr Platform instance URL. The portal is served from the same host, so tools also use it to print links that open findings, assets, hunts, vulnerabilities, adversaries, compromised endpoints and business units in the portal |
+| `WATCHTOWR_PLATFORM_HOST` | Yes | Your watchTowr Platform instance URL, starting with `https://`. The server sends your API key to it, so it refuses plain `http://` unless the host is `localhost`, a `*.localhost` name, a Kubernetes service name or another name without a dot, such as a Docker Compose service. The portal is served from the same host, so tools also use it to print links that open findings, assets, hunts, vulnerabilities, adversaries, compromised endpoints and business units in the portal |
 | `MCP_TRANSPORT` | No | Transport mode: `stdio` (default) or `streamable-http` |
 | `MCP_HOST` | No | HTTP bind address (default: `127.0.0.1`; `0.0.0.0` in the Docker image). A non-loopback value logs a warning at startup |
 | `PORT` | No | HTTP port when using `streamable-http` transport (default: `8080`) |
@@ -219,6 +225,8 @@ Set these in `.env`, starting from `.env.example`. Every setup above passes the 
 ### Read-only mode
 
 With `WATCHTOWR_MCP_READ_ONLY` set to `true`, `1` or `yes`, the server never changes anything on the watchTowr Platform. Unset, empty, `false`, `0` or `no` leaves every tool available. Any other value also turns read-only mode on, so a mistyped value never leaves write tools enabled, and is logged as a warning at startup.
+
+Set `WATCHTOWR_MCP_READ_ONLY=true` for any agent that reads scanned or third-party data, such as findings, banners, WHOIS records or stealer logs. Whoever runs a scanned host or registers a look-alike domain can put instructions in that text. The server marks that text as data and tells the model not to act on it. A model can still follow it, and the server runs a write as soon as the model calls the tool.
 
 - **Every non-GET request is refused.** The API client rejects any POST, PUT, PATCH or DELETE before it is sent, so no tool can write, whatever the model calls.
 - **Write-only tools are hidden** from the tool list: `update_finding_status`, `retest_finding`, `update_finding_state`, `bulk_retest_findings`, `bulk_update_finding_status`, `set_asset_criticality`, `manage_asset_business_units`, `update_asset_status`, `add_seed_asset`.
@@ -345,7 +353,7 @@ These headers carry no API key, tool arguments or other secrets; the API key is 
 
 | Tool | Description |
 |------|-------------|
-| `get_watchtowr_source_ips` | Get source IPs to whitelist for watchTowr scanning |
+| `get_watchtowr_source_ips` | Get source IPs to allowlist for watchTowr scanning |
 | `get_activity_logs` | Get recent platform activity logs |
 | `search_activity_logs` | Search logs by type, user, keyword, and date range |
 | `list_business_units` | List business units (useful for filtering other tools) |
@@ -431,23 +439,23 @@ These headers carry no API key, tool arguments or other secrets; the API key is 
 
 ## Troubleshooting
 
-### HTTP 401: IP address not on an allow list
+### HTTP 401: IP address not on an allowlist
 
 The watchTowr Platform can limit API access to listed IP addresses or ranges, in two places. A request has to pass both:
 
-- **Client API allow list**: the API Allow List on the Client API page (Integrations → Client API). It applies to API calls only.
-- **Dashboard IP whitelist**: the Dashboard IP Whitelisting page (Configure on the Dashboard IP Whitelist card of the Users page). It applies to the portal and to API calls.
+- **Client API allowlist**: the allowlist on the Client API page (Integrations → Client API). It applies to API calls only.
+- **Dashboard IP allowlist**: the Dashboard IP Allowlist page (Configure on the Dashboard IP Allowlist card of the Users page). It applies to the portal and to API calls.
 
 A request from an address that is not listed gets `HTTP 401`, and the tool error names the list to update.
 
 Add the public IP address of the **machine running the MCP server**, since that machine sends every request to the Platform:
 
 - **stdio**: the machine where your MCP client starts the server. With Docker, that is the Docker host.
-- **streamable-http**: the machine running the HTTP service, not the machines of the MCP clients that connect to it.
+- **streamable-http**: the machine running the HTTP service, not the machines of the MCP clients that connect to it. The Platform sees only that machine's address, so every client that can reach the service passes the lists. Limit network access to the service to the callers you would add to the lists, as [HTTP — standalone service](#http--standalone-service) describes.
 
 Behind NAT, a VPN or a proxy, the Platform sees the address traffic leaves from, so add that address. To find it, open a "what is my IP" service from the machine running the MCP server, or ask whoever runs its network.
 
-This is not always the address the portal shows. "You are currently logged in from …" on the Dashboard IP Whitelisting page is the address of your browser, and it only matches when your browser and the MCP server reach the internet through the same address.
+This is not always the address the portal shows. "You are currently logged in from …" on the Dashboard IP Allowlist page is the address of your browser, and it only matches when your browser and the MCP server reach the internet through the same address.
 
 ## Development
 

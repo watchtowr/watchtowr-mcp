@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
 from test.unit.conftest import JsonReply, page_of
+
+FENCE = re.compile(r"<untrusted-data-[0-9a-f]+>(.*?)</untrusted-data-[0-9a-f]+>")
 
 
 def test_note_last_modified_prints_the_date_not_the_sdk_wrapper(tools, fake_platform):
@@ -20,9 +23,20 @@ def test_note_last_modified_prints_the_date_not_the_sdk_wrapper(tools, fake_plat
 
     out = tools["manage_asset_notes"](asset_type="domain", asset_id=1, action="list")
 
-    assert "(by Example Author, 2026-10-01 00:00:00+00:00)" in out
+    assert "(by Example Author, 2026-10-01 00:00:00+00:00)" in FENCE.sub(r"\1", out)
     assert "oneof_schema" not in out
     assert "actual_instance" not in out
+
+
+def test_note_title_and_body_are_cut_to_80_characters(tools, fake_platform):
+    fake_platform.route(r"/assets/domain/show/[^/]+/notes$", JsonReply(page_of([{
+        "id": 7, "note": "b" * 200, "note_type": "domain", "note_id": 1, "title": "t" * 200,
+        "author": {"id": 1, "name": "Example Author"}, "last_modified": "2026-10-01T00:00:00Z",
+    }])))
+
+    out = tools["manage_asset_notes"](asset_type="domain", asset_id=1, action="list")
+
+    assert FENCE.findall(out)[:2] == ["t" * 80, "b" * 80]
 
 
 @pytest.mark.parametrize(("tool_name", "item"), [

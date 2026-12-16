@@ -1,5 +1,6 @@
 import functools
 import inspect
+import ipaddress
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import urllib3
 from fastmcp.exceptions import ToolError
@@ -115,19 +117,46 @@ UNREACHABLE_HINT = "cannot reach the watchTowr Platform - check WATCHTOWR_PLATFO
 WRITE_MAY_HAVE_HAPPENED = "the change may already have been made, check its current state before retrying"
 PLATFORM_MESSAGE_STATUSES = {400, 422}
 PLATFORM_MESSAGE_MAX_LENGTH = 200
+_CLIENT_API_IP_NOT_ALLOWED_HINT = (
+    "the IP address of the machine running this MCP server is not on the Client API allowlist - "
+    "add that machine's public IP address to the allowlist on the Client API page"
+)
+_DASHBOARD_IP_NOT_ALLOWED_HINT = (
+    "the IP address of the machine running this MCP server is not on the Dashboard IP allowlist - "
+    "add that machine's public IP address on the Dashboard IP Allowlist page"
+)
 _IP_NOT_ALLOWED_HINTS = {
-    "IP address is not whitelisted to access this API": (
-        "the IP address of the machine running this MCP server is not on the Client API allow list - "
-        "add that machine's public IP address to the API Allow List on the Client API page"
-    ),
-    "Your IP address is not whitelisted to access this watchTowr Platform instance": (
-        "the IP address of the machine running this MCP server is not on the Dashboard IP whitelist - "
-        "add that machine's public IP address on the Dashboard IP Whitelisting page"
-    ),
+    "IP address is not whitelisted to access this API": _CLIENT_API_IP_NOT_ALLOWED_HINT,
+    "Your IP address is not on the Client API allow list": _CLIENT_API_IP_NOT_ALLOWED_HINT,
+    "Your IP address is not whitelisted to access this watchTowr Platform instance": _DASHBOARD_IP_NOT_ALLOWED_HINT,
+    "Your IP address is not whitelisted on the dashboard IP allowlist": _DASHBOARD_IP_NOT_ALLOWED_HINT,
 }
 
 
+# The hosted watchTowr MCP server can sign a caller in with OAuth. It then sends each request on
+# with a short-lived credential that starts with this prefix, in place of an API key. For such a
+# credential, the Platform answers 403, not 401, when an IP allow list refuses the call.
+OAUTH_CREDENTIAL_PREFIX = "wtmcp_"
+OAUTH_UNAUTHORIZED_HINT = (
+    "the watchTowr connection of this MCP client has ended or was revoked - "
+    "sign in to watchTowr again from the MCP client"
+)
+OAUTH_FORBIDDEN_HINT = (
+    "your watchTowr role or your organisation's MCP settings do not allow this - "
+    "ask a watchTowr administrator"
+)
+
+
+def _signed_in_with_oauth() -> bool:
+    if not serving_http():
+        return False
+    credential = bearer_token(get_http_headers(include={"authorization"}).get("authorization"))
+    return bool(credential) and credential.startswith(OAUTH_CREDENTIAL_PREFIX)
+
+
 def _unauthorized_hint() -> str:
+    if _signed_in_with_oauth():
+        return OAUTH_UNAUTHORIZED_HINT
     if serving_http():
         return "check the API key in the Authorization: Bearer header"
     return "check WATCHTOWR_API_KEY"
@@ -219,6 +248,8 @@ def api_error_summary(e: Exception) -> str | None:
         return UNREACHABLE_HINT
     if status == 401:
         hint = _IP_NOT_ALLOWED_HINTS.get(_response_message(e) or "") or _unauthorized_hint()
+    elif status == 403 and _signed_in_with_oauth():
+        hint = _IP_NOT_ALLOWED_HINTS.get(_response_message(e) or "") or OAUTH_FORBIDDEN_HINT
     else:
         hint = _STATUS_HINTS.get(status) or ("platform error, retry later" if status >= 500 else None)
     summary = f"HTTP {status} {e.reason or ''}".rstrip()
@@ -383,12 +414,42 @@ class SecureApiClient(ApiClient):
         raise error
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_local_host(host: str) -> bool:
+    if _is_loopback(host):
+        return True
+    if re.fullmatch(r"[a-z0-9.-]+", host) is None:
+        return False
+    return host.endswith((".localhost", ".svc", ".svc.cluster.local")) or re.fullmatch(r"[a-z][a-z0-9-]*", host) is not None
+
+
+def _may_receive_api_key(platform_host: str) -> bool:
+    try:
+        url = urlsplit(platform_host)
+        host = url.hostname
+    except ValueError:
+        return False
+    if not host or url.username or url.password:
+        return False
+    return url.scheme == "https" or (url.scheme == "http" and _is_local_host(host))
+
+
 def _platform_host() -> str:
     platform_host = env_value("WATCHTOWR_PLATFORM_HOST")
-    if not platform_host:
+    if not _may_receive_api_key(platform_host):
         raise ToolError(
-            "WATCHTOWR_PLATFORM_HOST environment variable not set. "
-            "Expected format: https://your-tenant.your-region.client.watchtowr.io"
+            "WATCHTOWR_PLATFORM_HOST must be the https URL of your watchTowr Platform, for example "
+            "https://your-tenant.your-region.client.watchtowr.io. The server sends your API key to it, "
+            "so plain http is accepted only for localhost, a *.localhost name, a Kubernetes service name or "
+            "another name without a dot, such as a Docker Compose service."
         )
     return platform_host
 
@@ -592,7 +653,7 @@ def format_bus(business_units) -> str:
     """Format a list of business unit model objects into a display string."""
     if not business_units:
         return ""
-    names = [getattr(bu, 'name', 'Unknown') for bu in business_units]
+    names = [untrusted(getattr(bu, 'name', None), 'Unknown') for bu in business_units]
     return f" [BU: {', '.join(names)}]"
 
 
@@ -757,13 +818,13 @@ def _is_hidden(c: str) -> bool:
 
 
 def untrusted(value, missing: str = "N/A") -> str:
-    """Fence text that scanned internet hosts control, so the model reads it as data.
+    """Fence text that scanned hosts or other users of the organization control, so the model reads it as data.
 
     The boundary ID is random per call and the tag name is neutralised inside the
     text, so it cannot forge an opening or closing tag. Hidden characters (control,
     zero-width, bidi, line/paragraph separators, private-use, variation selectors)
     are removed; newlines and tabs are kept. An absent value returns `missing`
-    unfenced, since no host supplied it.
+    unfenced, since no host or user supplied it.
     """
     if value is None or value == "":
         return missing

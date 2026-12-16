@@ -8,7 +8,7 @@ from fastmcp import Client
 from watchtowr_mcp_server.mcp import create_server
 
 
-TOOL_LIST_BASELINE_CHARS = 84100
+TOOL_LIST_BASELINE_CHARS = 88289
 ALLOWED_DRIFT = 0.05
 
 
