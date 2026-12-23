@@ -86,6 +86,8 @@ def _validate_unless_none(validate):
 NULLABLE_FIELDS = (
     ("ClientEngineSettings", "intrusive_http_checks_enabled"),
     ("ClientEngineSettingsDetails", "intrusive_http_checks_enabled"),
+    ("ClientNoteAuthor", "id"),
+    ("ClientNoteAuthor", "name"),
     ("Hunt", "cves"),
     ("HuntDetail", "cves"),
 )
